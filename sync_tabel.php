@@ -3,7 +3,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', 1);
 date_default_timezone_set('Asia/Jakarta');
 
-// === Konfigurasi dasar ===
+// === Konfigurasi database ===
 $source = [
     'db'   => 'nur_insani',
     'host' => '192.168.88.4'
@@ -14,9 +14,10 @@ $target = [
     'host' => 'localhost'
 ];
 
-// === Lokasi binary MySQL ===
+// === Path binary MySQL di Linux ===
 $mysqlPath = '/usr/bin/mysql';
 $mysqldumpPath = '/usr/bin/mysqldump';
+$myCnf = '/home/serverni/.my.cnf';
 
 // === Tabel yang disinkronkan ===
 $tables = [
@@ -35,7 +36,7 @@ $timestamp = date('Ymd_His');
 $logFile = "$backupDir/sync_log_$timestamp.txt";
 $start = microtime(true);
 
-// === Fungsi kirim notifikasi WA ===
+// === Fungsi kirim WA ===
 function sendWa($message)
 {
     $payload = [
@@ -60,38 +61,42 @@ $log = "=== Sinkronisasi dimulai: " . date('Y-m-d H:i:s') . " ===\n";
 
 foreach ($tables as $table) {
     $file = "$backupDir/{$table}_$timestamp.sql";
-    $log .= "\nMemproses tabel: $table\n";
+    $log .= "\n📦 Memproses tabel: $table\n";
 
     // 1️⃣ Dump dari Server A
     $dumpCmd = sprintf(
-        '%s --defaults-group-suffix=dump --defaults-extra-file=/home/serverni/.my.cnf --single-transaction --quick --add-drop-table --skip-column-statistics --lock-tables=false -h%s %s %s > %s 2>&1',
+        'HOME=/home/serverni %s --defaults-file=%s --single-transaction --quick --add-drop-table --skip-column-statistics --lock-tables=false -h%s %s %s > %s 2>&1',
         $mysqldumpPath,
+        $myCnf,
         $source['host'],
         $source['db'],
         $table,
         $file
     );
+
     exec($dumpCmd, $output, $resultCode);
 
     if ($resultCode !== 0 || !file_exists($file) || filesize($file) === 0) {
         $log .= "❌ Gagal dump tabel $table\n";
-        sendWa("⚠️ Sinkronisasi GAGAL saat dump tabel *$table*.");
+        sendWa("⚠ Gagal dump tabel $table dari Server A.");
         continue;
     }
 
     // 2️⃣ Import ke Server B (local)
     $importCmd = sprintf(
-        '%s --defaults-group-suffix=mysql --defaults-extra-file=/home/serverni/.my.cnf -h%s %s < %s 2>&1',
+        'HOME=/home/serverni %s --defaults-file=%s -h%s %s < %s 2>&1',
         $mysqlPath,
+        $myCnf,
         $target['host'],
         $target['db'],
         $file
     );
+
     exec($importCmd, $output, $resultCode);
 
     if ($resultCode !== 0) {
-        $log .= "❌ Gagal import tabel $table\n";
-        sendWa("⚠️ Gagal import tabel *$table* ke Server B.");
+        $log .= "❌ Gagal import tabel $table ke Server B\n";
+        sendWa("⚠ Gagal import tabel $table ke Server B.");
         continue;
     }
 
@@ -103,10 +108,10 @@ $duration = round((microtime(true) - $start) / 60, 2);
 $log .= "\n=== Sinkronisasi selesai dalam {$duration} menit ===\n";
 file_put_contents($logFile, $log);
 
-// === Kirim notifikasi sukses ===
-sendWa("✅ Sinkronisasi selesai pukul " . date('H:i') . "\nDurasi: {$duration} menit\nSemua tabel sinkron ✅");
+// === Notifikasi selesai ===
+sendWa("✅ Sinkronisasi selesai pukul " . date('H:i') . "\nDurasi: {$duration} menit\nSemua tabel berhasil disinkron ✅");
 
-// === Bersihkan dump lama (>3 hari) ===
+// === Hapus file dump lama (>3 hari) ===
 foreach (glob("$backupDir/*.sql") as $f) {
     if (filemtime($f) < time() - (3 * 86400)) unlink($f);
 }
