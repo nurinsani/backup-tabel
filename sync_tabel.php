@@ -1,24 +1,24 @@
 <?php
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
-
 date_default_timezone_set('Asia/Jakarta');
 
-// === Konfigurasi Database ===
+// === Konfigurasi dasar ===
 $source = [
-    'host' => '192.168.88.4',
-    'user' => 'api',
-    'pass' => 'anaskorti',
-    'db'   => 'nur_insani'
+    'db'   => 'nur_insani',
+    'host' => '192.168.88.4'
 ];
 
 $target = [
-    'host' => 'localhost',
-    'user' => 'root',
-    'pass' => 'serverni',
-    'db'   => 'db_mobcol'
+    'db'   => 'db_mobcol',
+    'host' => 'localhost'
 ];
 
+// === Lokasi binary MySQL ===
+$mysqlPath = '/usr/bin/mysql';
+$mysqldumpPath = '/usr/bin/mysqldump';
+
+// === Tabel yang disinkronkan ===
 $tables = [
     'data_bukti_setor_report',
     'data_calon_loan_report',
@@ -27,6 +27,7 @@ $tables = [
     'data_nisbah_report'
 ];
 
+// === Folder dump ===
 $backupDir = __DIR__ . '/dump';
 if (!is_dir($backupDir)) mkdir($backupDir, 0777, true);
 
@@ -34,14 +35,7 @@ $timestamp = date('Ymd_His');
 $logFile = "$backupDir/sync_log_$timestamp.txt";
 $start = microtime(true);
 
-$mysqlPath = (PHP_OS_FAMILY === 'Windows')
-    ? '"C:\\AppServ\\MySQL\\bin\\mysql.exe"'
-    : '/usr/bin/mysql';
-$mysqldumpPath = (PHP_OS_FAMILY === 'Windows')
-    ? '"C:\\AppServ\\MySQL\\bin\\mysqldump.exe"'
-    : '/usr/bin/mysqldump';
-
-// === Fungsi kirim WA ===
+// === Fungsi kirim notifikasi WA ===
 function sendWa($message)
 {
     $payload = [
@@ -61,68 +55,58 @@ function sendWa($message)
     curl_close($ch);
 }
 
-// === Proses sinkronisasi ===
+// === Proses Sinkronisasi ===
 $log = "=== Sinkronisasi dimulai: " . date('Y-m-d H:i:s') . " ===\n";
 
 foreach ($tables as $table) {
     $file = "$backupDir/{$table}_$timestamp.sql";
-    $cleanFile = "$file.cleaned.sql";
     $log .= "\nMemproses tabel: $table\n";
 
     // 1️⃣ Dump dari Server A
     $dumpCmd = sprintf(
-        '%s --single-transaction --quick --skip-comments --add-drop-table --lock-tables=false -h%s -u%s -p%s %s %s > "%s" 2>&1',
+        '%s --defaults-group-suffix=dump --defaults-extra-file=/home/serverni/.my.cnf --single-transaction --quick --add-drop-table --skip-column-statistics --lock-tables=false -h%s %s %s > %s 2>&1',
         $mysqldumpPath,
         $source['host'],
-        $source['user'],
-        $source['pass'],
         $source['db'],
         $table,
         $file
     );
+    exec($dumpCmd, $output, $resultCode);
 
-    exec($dumpCmd, $output, $dumpCode);
-    if ($dumpCode !== 0 || !file_exists($file) || filesize($file) == 0) {
+    if ($resultCode !== 0 || !file_exists($file) || filesize($file) === 0) {
         $log .= "❌ Gagal dump tabel $table\n";
-        sendWa("⚠ Gagal dump tabel $table dari Server A.");
+        sendWa("⚠️ Sinkronisasi GAGAL saat dump tabel *$table*.");
         continue;
     }
 
-    // 🔍 Bersihkan file dari warning
-    $lines = file($file);
-    $filtered = array_filter($lines, fn($line) => !preg_match('/^(WARNING|ERROR|Note|--)/i', $line));
-    file_put_contents($cleanFile, implode("", $filtered));
-
-    // 2️⃣ Import ke Server B
+    // 2️⃣ Import ke Server B (local)
     $importCmd = sprintf(
-        '%s -h%s -u%s -p%s %s < "%s" 2>&1',
+        '%s --defaults-group-suffix=mysql --defaults-extra-file=/home/serverni/.my.cnf -h%s %s < %s 2>&1',
         $mysqlPath,
         $target['host'],
-        $target['user'],
-        $target['pass'],
         $target['db'],
-        $cleanFile
+        $file
     );
+    exec($importCmd, $output, $resultCode);
 
-    exec($importCmd, $importOutput, $importCode);
-    if ($importCode !== 0) {
+    if ($resultCode !== 0) {
         $log .= "❌ Gagal import tabel $table\n";
-        sendWa("⚠ Gagal import tabel $table ke Server B.");
-    } else {
-        $log .= "✅ Sukses sinkron tabel: $table\n";
+        sendWa("⚠️ Gagal import tabel *$table* ke Server B.");
+        continue;
     }
 
-    unlink($cleanFile);
+    $log .= "✅ Sukses sinkron tabel: $table\n";
 }
 
+// === Selesai ===
 $duration = round((microtime(true) - $start) / 60, 2);
 $log .= "\n=== Sinkronisasi selesai dalam {$duration} menit ===\n";
 file_put_contents($logFile, $log);
 
-sendWa("✅ Sinkronisasi selesai pukul " . date('H:i') . "\nDurasi: {$duration} menit\nServer B OK ✅");
+// === Kirim notifikasi sukses ===
+sendWa("✅ Sinkronisasi selesai pukul " . date('H:i') . "\nDurasi: {$duration} menit\nSemua tabel sinkron ✅");
 
-// === Hapus dump lama (>3 hari) ===
+// === Bersihkan dump lama (>3 hari) ===
 foreach (glob("$backupDir/*.sql") as $f) {
     if (filemtime($f) < time() - (3 * 86400)) unlink($f);
 }
-?>
